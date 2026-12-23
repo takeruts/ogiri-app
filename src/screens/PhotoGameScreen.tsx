@@ -18,13 +18,15 @@ import { getRandomPhoto, UnsplashPhoto, getPhotoCredit } from '../services/unspl
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { getNicknameInfo } from '../services/nicknameService';
-import { getTimeBonus } from '../utils/scoring';
+import { SCORING_TAG } from '../utils/scoring';
+import { AnswerOrigin, ScoreBreakdown } from '../components/AnswerScore';
 
 type GamePhase = 'start' | 'loading' | 'answering' | 'scoring' | 'result';
 
 export const PhotoGameScreen = ({ navigation }: any) => {
   const [phase, setPhase] = useState<GamePhase>('start');
   const [currentPhoto, setCurrentPhoto] = useState<UnsplashPhoto | null>(null);
+  const [aiAssisted, setAiAssisted] = useState(false);
   const [answer, setAnswer] = useState<string>('');
   const [result, setResult] = useState<ScoreResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -59,20 +61,23 @@ export const PhotoGameScreen = ({ navigation }: any) => {
 
   // 結果をSupabaseに保存
   const saveResult = async (photo: UnsplashPhoto, userAnswer: string, scoreResult: ScoreResult, time: number | null) => {
+    if (scoreResult.aiAssisted) return;
     if (!user || !nicknameId) return;
 
     try {
-      await supabase.from('game_history').insert({
+      const { error: saveError } = await supabase.from('game_history').insert({
         user_id: user.id,
         nickname_id: nicknameId,
         topic: `[写真で一言] ${photo.id}`,
         answer: userAnswer,
         score: scoreResult.score,
-        comment: scoreResult.comment,
+        comment: SCORING_TAG + scoreResult.comment,
         hint: scoreResult.hint,
         answer_time: time,
       });
+      if (saveError) throw saveError;
     } catch (err) {
+      scoreResult.saveFailed = true;
       console.error('結果の保存に失敗:', err);
     }
   };
@@ -86,6 +91,7 @@ export const PhotoGameScreen = ({ navigation }: any) => {
       setCurrentPhoto(photo);
       setPhase('answering');
       setAnswer('');
+      setAiAssisted(false);
       setResult(null);
       setAnswerTime(null);
       startTimeRef.current = Date.now();
@@ -112,15 +118,10 @@ export const PhotoGameScreen = ({ navigation }: any) => {
     setPhase('scoring');
 
     try {
-      const scoreResult = await scorePhotoAnswer(currentPhoto.url, answer);
-      // 回答時間をスコアに反映（スピードボーナス）
-      const bonus = getTimeBonus(time, 'photo');
-      scoreResult.baseScore = scoreResult.score;
-      scoreResult.timeBonus = bonus;
-      scoreResult.score = Math.max(0, Math.min(100, scoreResult.score + bonus));
+      const scoreResult = await scorePhotoAnswer(currentPhoto.url, answer, time, aiAssisted);
+      await saveResult(currentPhoto, answer, scoreResult, time);
       setResult(scoreResult);
       setPhase('result');
-      await saveResult(currentPhoto, answer, scoreResult, time);
     } catch (err) {
       console.error('採点エラー:', err);
       setError('採点に失敗しました。もう一度お試しください。');
@@ -132,6 +133,7 @@ export const PhotoGameScreen = ({ navigation }: any) => {
 
   const handleRetry = () => {
     setAnswer('');
+    setAiAssisted(false);
     setResult(null);
     setAnswerTime(null);
     startTimeRef.current = Date.now();
@@ -146,6 +148,7 @@ export const PhotoGameScreen = ({ navigation }: any) => {
     setPhase('start');
     setCurrentPhoto(null);
     setAnswer('');
+    setAiAssisted(false);
     setResult(null);
     setError(null);
   };
@@ -261,6 +264,7 @@ https://www.ogirihub.com/`;
           maxLength={100}
         />
         <Text style={styles.charCount}>{answer.length}/100</Text>
+        <AnswerOrigin aiAssisted={aiAssisted} onChange={setAiAssisted} />
 
         <TouchableOpacity
           style={[styles.primaryButton, !answer.trim() && styles.disabledButton]}
@@ -324,12 +328,10 @@ https://www.ogirihub.com/`;
             <Text style={styles.scoreMax}>点</Text>
           </View>
 
+          <ScoreBreakdown result={result} />
           {answerTime !== null && (
             <Text style={styles.answerTimeText}>
               回答時間: {answerTime < 60 ? `${answerTime}秒` : `${Math.floor(answerTime / 60)}分${answerTime % 60}秒`}
-              {result.timeBonus !== undefined && result.baseScore !== undefined
-                ? `（AI ${result.baseScore}点 ＋スピード ${result.timeBonus >= 0 ? '+' : ''}${result.timeBonus}点）`
-                : ''}
             </Text>
           )}
 

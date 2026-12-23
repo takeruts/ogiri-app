@@ -19,7 +19,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { generateResultImage, shareOrDownloadImage } from '../utils/shareImage';
 import { logEvent } from '../utils/analytics';
-import { getTimeBonus } from '../utils/scoring';
+import { SCORING_TAG } from '../utils/scoring';
+import { AnswerOrigin, ScoreBreakdown } from '../components/AnswerScore';
 import {
   getNicknameInfo,
   registerNickname,
@@ -51,6 +52,7 @@ export const GameScreen = ({ route, navigation }: any) => {
   const [isUserSubmittedTopic, setIsUserSubmittedTopic] = useState<boolean>(false);
   const [topicSubmittedBy, setTopicSubmittedBy] = useState<string | undefined>();
   const [topicOriginalScore, setTopicOriginalScore] = useState<number | undefined>();
+  const [aiAssisted, setAiAssisted] = useState(false);
   const [answer, setAnswer] = useState<string>('');
   const [result, setResult] = useState<ScoreResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -72,7 +74,6 @@ export const GameScreen = ({ route, navigation }: any) => {
   const [examStats, setExamStats] = useState<{
     deviation: number;
     rankName: string;
-    topPercent: number;
     nationalRank: number | null;
     totalUsers: number | null;
     games: number;
@@ -151,6 +152,7 @@ export const GameScreen = ({ route, navigation }: any) => {
         .from('game_history')
         .select('id', { count: 'exact', head: true })
         .eq('topic', t.topic)
+        .like('comment', SCORING_TAG + '%')
         .gte('created_at', start.toISOString());
       setDailyCount(count ?? 0);
     } catch (e) {
@@ -166,9 +168,9 @@ export const GameScreen = ({ route, navigation }: any) => {
     }
     try {
       // 段位・偏差値は履歴の積み重ねを使いつつ、直近の点数を重くする加重平均
-      const { data: hist } = await supabase
+      const { data: hist, count: gamesCount } = await supabase
         .from('game_history')
-        .select('score')
+        .select('score', { count: 'exact' })
         .eq('user_id', user.id)
         .order('created_at', { ascending: false })
         .limit(50);
@@ -189,31 +191,24 @@ export const GameScreen = ({ route, navigation }: any) => {
       const weightedAvg = scoreSum / weightSum;
       const deviation = getDeviation(weightedAvg);
 
-      // 全国順位・総受験回数は全期間（user_rankings）から
+      // 段位・累計は維持し、全国順位は新基準で受けた回答だけで比較。
+      const games = gamesCount ?? hist.length;
       let nationalRank: number | null = null;
       let totalUsers: number | null = null;
-      let games = hist.length;
-      const { data: rankRows } = await supabase
-        .from('user_rankings')
-        .select('average_score, total_games')
-        .eq('user_id', user.id)
-        .limit(1);
-      const myRank = rankRows && rankRows[0];
-      if (myRank) {
-        games = myRank.total_games;
-        const allAvg = Number(myRank.average_score);
-        const [{ count: above }, { count: total }] = await Promise.all([
-          supabase.from('user_rankings').select('user_id', { count: 'exact', head: true }).gt('average_score', allAvg),
-          supabase.from('user_rankings').select('user_id', { count: 'exact', head: true }),
-        ]);
-        nationalRank = (above ?? 0) + 1;
-        totalUsers = total ?? null;
+      try {
+        const response = await fetch('/api/rankings?userId=' + encodeURIComponent(user.id));
+        if (response.ok) {
+          const info = await response.json();
+          nationalRank = info.nationalRank;
+          totalUsers = info.totalUsers;
+        }
+      } catch {
+        // 順位が取得できなくても個人の段位・受験回数は表示する。
       }
 
       setExamStats({
         deviation,
         rankName: getRank(deviation),
-        topPercent: getTopPercent(weightedAvg),
         nationalRank,
         totalUsers,
         games,
@@ -399,24 +394,30 @@ export const GameScreen = ({ route, navigation }: any) => {
 
   // 結果をSupabaseに保存（ログインユーザー＋名前を入力したゲスト）
   const saveResult = async (topic: string, userAnswer: string, scoreResult: ScoreResult, time: number | null) => {
-    // ログイン済みでニックネーム未設定の場合のみスキップ
-    if (user && !nicknameId) return;
+    if (scoreResult.aiAssisted) return;
+    // ログイン済みでニックネーム未設定の場合は保存できない旨を表示
+    if (user && !nicknameId) {
+      scoreResult.saveFailed = true;
+      return;
+    }
 
     try {
       // ゲストは入力された表示名でニックネームIDを確保
       const nid = user ? nicknameId : await ensureGuestNickname(guestName);
 
-      await supabase.from('game_history').insert({
+      const { error: saveError } = await supabase.from('game_history').insert({
         user_id: user?.id ?? null,
         nickname_id: nid,
         topic: topic,
         answer: userAnswer,
         score: scoreResult.score,
-        comment: scoreResult.comment,
+        comment: SCORING_TAG + scoreResult.comment,
         hint: scoreResult.hint,
         answer_time: time,
       });
+      if (saveError) throw saveError;
     } catch (err) {
+      scoreResult.saveFailed = true;
       console.error('結果の保存に失敗:', err);
     }
   };
@@ -454,6 +455,7 @@ export const GameScreen = ({ route, navigation }: any) => {
       }
       setPhase('answering');
       setAnswer('');
+      setAiAssisted(false);
       setResult(null);
       setAnswerTime(null);
       startTimeRef.current = Date.now();
@@ -520,12 +522,7 @@ export const GameScreen = ({ route, navigation }: any) => {
     setPhase('scoring');
 
     try {
-      const scoreResult = await scoreAnswer(currentTopic, answer);
-      // 回答時間をスコアに反映（スピードボーナス）
-      const bonus = getTimeBonus(time, examCategory);
-      scoreResult.baseScore = scoreResult.score;
-      scoreResult.timeBonus = bonus;
-      scoreResult.score = Math.max(0, Math.min(100, scoreResult.score + bonus));
+      const scoreResult = await scoreAnswer(currentTopic, answer, examCategory, time, aiAssisted);
       logEvent('diagnose_complete', {
         score: scoreResult.score,
         deviation: getDeviation(scoreResult.score),
@@ -592,6 +589,7 @@ export const GameScreen = ({ route, navigation }: any) => {
     setTopicSubmittedBy(undefined);
     setTopicOriginalScore(undefined);
     setAnswer('');
+    setAiAssisted(false);
     setResult(null);
     setAnswerTime(null);
     startTimeRef.current = Date.now();
@@ -683,7 +681,7 @@ export const GameScreen = ({ route, navigation }: any) => {
     const dg = computeDiagnosis(diagResults);
     const text = `📜オオギリ検定 認定証
 認定段位：${getRank(dg.deviation)}
-お笑い偏差値 ${dg.deviation}（全国上位${dg.topPercent}%）
+お笑い偏差値 ${dg.deviation}（上位の目安 ${dg.topPercent}%）
 タイプ：${dg.type}
 ${getOverallComment(dg.avgScore)}
 
@@ -695,6 +693,7 @@ https://www.ogirihub.com/`;
 
   const handleRetry = () => {
     setAnswer('');
+    setAiAssisted(false);
     setResult(null);
     setAnswerTime(null);
     startTimeRef.current = Date.now();
@@ -709,6 +708,7 @@ https://www.ogirihub.com/`;
     setPhase('start');
     setCurrentTopic('');
     setAnswer('');
+    setAiAssisted(false);
     setResult(null);
     setError(null);
     setDiagMode(false);
@@ -724,7 +724,7 @@ https://www.ogirihub.com/`;
     const top = getTopPercent(result.score);
     const axes = getAxes(result, answer);
     const dtype = getDiagType(result, axes);
-    const text = `🎤お笑い偏差値 ${dev}（全国上位${top}%）
+    const text = `🎤お笑い偏差値 ${dev}（上位の目安 ${top}%）
 タイプ：${dtype}
 
 お題：${currentTopic}
@@ -793,7 +793,7 @@ https://www.ogirihub.com/`;
   // 点数 → お笑い偏差値（0→40, 100→75）
   const getDeviation = (score: number) => Math.round(40 + score * 0.35);
 
-  // 点数 → 全国上位パーセント
+  // 点数 → 上位の目安 パーセント
   const getTopPercent = (score: number) => {
     if (score >= 95) return 1;
     if (score >= 90) return 3;
@@ -902,10 +902,10 @@ https://www.ogirihub.com/`;
             <View style={styles.rankCardDivider} />
             <View style={styles.rankCardStat}>
               <Text style={styles.rankStatValue}>
-                {examStats.nationalRank ? `${examStats.nationalRank}位` : `上位${examStats.topPercent}%`}
+                {examStats.nationalRank ? `${examStats.nationalRank}位` : (examStats.totalUsers === null ? '—' : '未参加')}
               </Text>
               <Text style={styles.rankStatLabel}>
-                {examStats.totalUsers ? `全国${examStats.totalUsers}人中` : '全国順位'}
+                {examStats.totalUsers ? `新基準・全国${examStats.totalUsers}人中` : '新基準の全国順位'}
               </Text>
             </View>
             <View style={styles.rankCardDivider} />
@@ -962,7 +962,7 @@ https://www.ogirihub.com/`;
             <TouchableOpacity style={styles.dailyBanner} onPress={handleStartDaily} disabled={loading}>
               <View style={styles.dailyBannerHeader}>
                 <Text style={styles.dailyBannerLabel}>📅 本日の検定</Text>
-                <Text style={styles.dailyBannerCount}>受験者 {dailyCount ?? '—'}人</Text>
+                <Text style={styles.dailyBannerCount}>受験 {dailyCount ?? '—'}件</Text>
               </View>
               <Text style={styles.dailyBannerTopic} numberOfLines={2}>{dailyTopic.topic}</Text>
               <Text style={styles.dailyBannerCta}>タップして受験 →</Text>
@@ -983,7 +983,7 @@ https://www.ogirihub.com/`;
             <TouchableOpacity style={styles.catCard} onPress={handleStartSpeed} disabled={loading}>
               <Text style={styles.catEmoji}>⚡</Text>
               <Text style={styles.catTitle}>瞬発力検定</Text>
-              <Text style={styles.catSub}>制限時間60秒・速さ重視</Text>
+              <Text style={styles.catSub}>60秒・最大5点加点</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.catCard} onPress={handleStartIdea} disabled={loading}>
               <Text style={styles.catEmoji}>✏️</Text>
@@ -1187,6 +1187,7 @@ https://www.ogirihub.com/`;
           maxLength={200}
         />
         <Text style={styles.charCount}>{answer.length}/200</Text>
+        <AnswerOrigin aiAssisted={aiAssisted} onChange={setAiAssisted} />
 
         <TouchableOpacity
           style={[styles.primaryButton, !answer.trim() && styles.disabledButton]}
@@ -1286,10 +1287,12 @@ https://www.ogirihub.com/`;
         ];
         return (
           <View style={styles.diagCard}>
+            <Text style={styles.diagType}>{result.aiAssisted ? '練習' : 'あるある採点'}　{result.score}点</Text>
+            <ScoreBreakdown result={result} />
             <Text style={styles.diagLabel}>お笑い偏差値</Text>
             <Text style={styles.diagDeviation}>{dev}</Text>
             <View style={styles.diagTopPill}>
-              <Text style={styles.diagTopPillText}>全国上位 {top}%</Text>
+              <Text style={styles.diagTopPillText}>上位の目安  {top}%</Text>
             </View>
 
             <Text style={styles.diagTypeLabel}>あなたは</Text>
@@ -1329,9 +1332,6 @@ https://www.ogirihub.com/`;
             {answerTime !== null && (
               <Text style={styles.diagTime}>
                 回答時間 {answerTime < 60 ? `${answerTime}秒` : `${Math.floor(answerTime / 60)}分${answerTime % 60}秒`}
-                {result.timeBonus !== undefined && result.baseScore !== undefined
-                  ? `　AI ${result.baseScore}点 ＋スピード ${result.timeBonus >= 0 ? '+' : ''}${result.timeBonus}点`
-                  : ''}
               </Text>
             )}
           </View>
@@ -1347,17 +1347,21 @@ https://www.ogirihub.com/`;
         </TouchableOpacity>
       </View>
 
-      <TouchableOpacity style={styles.neonShareButton} onPress={handleSaveImage} disabled={savingImage}>
-        {savingImage ? (
-          <ActivityIndicator color="#fff" />
-        ) : (
-          <Text style={styles.neonShareButtonText}>📸 診断結果を画像で保存・シェア</Text>
-        )}
-      </TouchableOpacity>
+      {result && !result.aiAssisted && (
+        <>
+          <TouchableOpacity style={styles.neonShareButton} onPress={handleSaveImage} disabled={savingImage}>
+            {savingImage ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.neonShareButtonText}>📸 診断結果を画像で保存・シェア</Text>
+            )}
+          </TouchableOpacity>
 
-      <TouchableOpacity style={styles.xShareButton} onPress={handleShareToX}>
-        <Text style={styles.xShareButtonText}>𝕏 でテキスト投稿</Text>
-      </TouchableOpacity>
+          <TouchableOpacity style={styles.xShareButton} onPress={handleShareToX}>
+            <Text style={styles.xShareButtonText}>𝕏 でテキスト投稿</Text>
+          </TouchableOpacity>
+        </>
+      )}
 
       <TouchableOpacity style={styles.homeButton} onPress={handleGoHome}>
         <Text style={styles.homeButtonText}>最初に戻る</Text>
@@ -1368,6 +1372,7 @@ https://www.ogirihub.com/`;
   // 総合診断の結果画面
   const renderDiagnosisResult = () => {
     const dg = computeDiagnosis(diagResults);
+    const practice = diagResults.some(entry => entry.result.aiAssisted);
     const axisList = [
       { label: '創造力', value: dg.axes.creativity },
       { label: '毒舌力', value: dg.axes.sarcasm },
@@ -1377,12 +1382,12 @@ https://www.ogirihub.com/`;
     const rankName = getRank(dg.deviation);
     return (
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        <Text style={styles.diagResultHeader}>オオギリ検定 認定証</Text>
-        <Text style={styles.diagResultSub}>全{dg.count}問の受験結果を認定</Text>
+        <Text style={styles.diagResultHeader}>オオギリ検定 {practice ? '練習結果' : '認定証'}</Text>
+        <Text style={styles.diagResultSub}>全{dg.count}問の平均 {dg.avgScore}点{practice ? '（AI練習を含む）' : ''}</Text>
 
         <View style={styles.certCard}>
-          <Text style={styles.certBrand}>OOGIRI CERTIFICATE</Text>
-          <Text style={styles.certRankLabel}>認定段位</Text>
+          <Text style={styles.certBrand}>{practice ? 'PRACTICE' : 'OOGIRI CERTIFICATE'}</Text>
+          <Text style={styles.certRankLabel}>{practice ? '参考段位' : '認定段位'}</Text>
           <Text style={styles.certRankDan}>{rankName}</Text>
 
           <View style={styles.certDivider} />
@@ -1390,7 +1395,7 @@ https://www.ogirihub.com/`;
           <Text style={styles.diagLabel}>総合お笑い偏差値</Text>
           <Text style={styles.diagDeviation}>{dg.deviation}</Text>
           <View style={styles.diagTopPill}>
-            <Text style={styles.diagTopPillText}>全国上位 {dg.topPercent}%</Text>
+            <Text style={styles.diagTopPillText}>上位の目安  {dg.topPercent}%</Text>
           </View>
 
           <Text style={styles.diagTypeLabel}>あなたのお笑いタイプは</Text>
@@ -1419,28 +1424,35 @@ https://www.ogirihub.com/`;
           <View key={i} style={styles.diagBreakItem}>
             <View style={styles.diagBreakHeader}>
               <Text style={styles.diagBreakNum}>Q{i + 1}</Text>
-              <Text style={styles.diagBreakScore}>偏差値 {getDeviation(e.result.score)}</Text>
+              <Text style={styles.diagBreakScore}>{e.result.score}点・偏差値 {getDeviation(e.result.score)}</Text>
             </View>
             <Text style={styles.diagBreakTopic} numberOfLines={2}>{e.topic}</Text>
             <Text style={styles.diagBreakAnswer} numberOfLines={2}>{e.answer}</Text>
+            <Text style={styles.judgeComment}>{e.result.comment}</Text>
+            <Text style={styles.diagHintText}>💡 {e.result.hint}</Text>
+            <ScoreBreakdown result={e.result} />
           </View>
         ))}
 
-        <TouchableOpacity
-          style={styles.neonShareButton}
-          onPress={handleSaveDiagnosisImage}
-          disabled={savingImage}
-        >
-          {savingImage ? (
-            <ActivityIndicator color="#fff" />
-          ) : (
-            <Text style={styles.neonShareButtonText}>📸 診断結果を画像で保存・シェア</Text>
-          )}
-        </TouchableOpacity>
+        {!practice && (
+          <>
+            <TouchableOpacity
+              style={styles.neonShareButton}
+              onPress={handleSaveDiagnosisImage}
+              disabled={savingImage}
+            >
+              {savingImage ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.neonShareButtonText}>📸 診断結果を画像で保存・シェア</Text>
+              )}
+            </TouchableOpacity>
 
-        <TouchableOpacity style={styles.xShareButton} onPress={handleShareDiagnosisX}>
-          <Text style={styles.xShareButtonText}>𝕏 でテキスト投稿</Text>
-        </TouchableOpacity>
+            <TouchableOpacity style={styles.xShareButton} onPress={handleShareDiagnosisX}>
+              <Text style={styles.xShareButtonText}>𝕏 でテキスト投稿</Text>
+            </TouchableOpacity>
+          </>
+        )}
 
         <View style={styles.buttonRow}>
           <TouchableOpacity style={styles.secondaryButton} onPress={handleStartDiagnosis}>
@@ -1478,19 +1490,21 @@ https://www.ogirihub.com/`;
             </TouchableOpacity>
           </View>
 
-          <Text style={styles.modalDescription}>{SCORING_CRITERIA.description}</Text>
+          <ScrollView>
+            <Text style={styles.modalDescription}>{SCORING_CRITERIA.description}</Text>
 
-          <View style={styles.criteriaList}>
-            {SCORING_CRITERIA.criteria.map((item, index) => (
-              <View key={index} style={styles.criteriaItem}>
-                <View style={styles.criteriaHeader}>
-                  <Text style={styles.criteriaName}>{item.name}</Text>
-                  <Text style={styles.criteriaWeight}>{item.weight}</Text>
+            <View style={styles.criteriaList}>
+              {SCORING_CRITERIA.criteria.map((item, index) => (
+                <View key={index} style={styles.criteriaItem}>
+                  <View style={styles.criteriaHeader}>
+                    <Text style={styles.criteriaName}>{item.name}</Text>
+                    <Text style={styles.criteriaWeight}>{item.weight}</Text>
+                  </View>
+                  <Text style={styles.criteriaDescription}>{item.description}</Text>
                 </View>
-                <Text style={styles.criteriaDescription}>{item.description}</Text>
-              </View>
-            ))}
-          </View>
+              ))}
+            </View>
+          </ScrollView>
 
         </View>
       </TouchableOpacity>
@@ -1521,11 +1535,13 @@ https://www.ogirihub.com/`;
             </TouchableOpacity>
           </View>
 
-          <View style={styles.tipsSection}>
-            {SCORING_CRITERIA.tips.map((tip, index) => (
-              <Text key={index} style={styles.tipItem}>• {tip}</Text>
-            ))}
-          </View>
+          <ScrollView>
+            <View style={styles.tipsSection}>
+              {SCORING_CRITERIA.tips.map((tip, index) => (
+                <Text key={index} style={styles.tipItem}>• {tip}</Text>
+              ))}
+            </View>
+          </ScrollView>
         </View>
       </TouchableOpacity>
     </Modal>

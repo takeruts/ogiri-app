@@ -1,11 +1,21 @@
-// 回答時間をスコアに反映する「スピードボーナス」
-// 速いほど加点、遅いと少し減点。瞬発力検定は時間の比重を大きくする。
+// ランキングの世代を区別する。api/rankings.js と共通で使う講評の先頭文字列。
+export const SCORING_TAG = '【あるある採点】';
 export type ExamCategory = 'text' | 'speed' | 'idea' | 'photo';
 
-export function getTimeBonus(seconds: number | null | undefined, category: ExamCategory = 'idea'): number {
-  if (seconds === null || seconds === undefined) return 0;
-  const max = category === 'speed' ? 20 : 10; // 最大加点
-  const threshold = category === 'speed' ? 30 : 45; // ここを超えると加点0→減点へ
-  const bonus = Math.round(max * (1 - seconds / threshold));
-  return Math.max(-5, Math.min(max, bonus));
-}
+export const SCORING_CRITERIA = {
+  title: 'あるある採点の基準',
+  description: '「わかる、私もやってる！」と思わず笑える一瞬を重視します。言葉遊びだけなら最高30点、一般論や説明だけなら最高45点です。',
+  criteria: [
+    { name: '日常の観察', weight: '40点', description: 'ついしてしまう仕草や、耳に残る一言が浮かぶか。' },
+    { name: '本音への共感', weight: '25点', description: '見栄や気まずさ、ささやかな気遣いに心当たりがあるか。' },
+    { name: '笑いのひねり', weight: '20点', description: '予想を少し外しながらも、思い当たるオチがあるか。' },
+    { name: 'お題との相性', weight: '15点', description: 'そのお題や写真だからこそ笑えるか。' },
+  ],
+  tips: [
+    '身近な人を思い浮かべて、その人の癖や口ぶせを一つ拾ってみよう。',
+    '「会議が長い」を仕草で表すと？ 「『最後に』と聞くたび、みんなペンの芯をしまう」',
+    'ダジャレを外しても、その人の本音やおかしさが伝われば高得点のチャンス。',
+    '速さで加点されるのは瞬発力検定だけ。最大5点で、合計の上限は100点です。',
+    '生成AIが作った回答は自己申告で練習に。得点は半分になり、ランキングと履歴には残りません。',
+  ],
+};

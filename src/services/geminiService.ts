@@ -1342,140 +1342,18 @@ export interface ScoreResult {
   score: number;
   comment: string;
   hint: string;
-  type?: string; // お笑いタイプ名（診断）
-  axes?: DiagAxes; // 4軸スコア（診断レーダー）
-  analysis?: string; // Spotify Wrapped 風の一言分析
-  baseScore?: number; // 時間ボーナス適用前のAI素点
-  timeBonus?: number; // 回答時間によるスピードボーナス（加点/減点）
+  type?: string;
+  axes: DiagAxes;
+  analysis?: string;
+  baseScore: number;
+  timeBonus: number;
+  breakdown: { observation: number; empathy: number; twist: number; fit: number };
+  aiAssisted: boolean;
+  limitReason?: string;
+  saveFailed?: boolean;
 }
 
-// 採点基準（UIでも表示するためexport）
-export const SCORING_CRITERIA = {
-  title: '採点基準',
-  description: 'AIが以下の4観点で0〜100点を採点。さらに回答の速さでスピードボーナス（瞬発力検定は特に大きい）が加算されます',
-  criteria: [
-    {
-      name: '笑いのインパクト',
-      weight: '50点',
-      description: '思わず笑ってしまう破壊力、クスッとくる面白さ（最重視）',
-    },
-    {
-      name: '意外性・裏切り',
-      weight: '20点',
-      description: '予想外の角度からの回答、期待を良い意味で裏切る発想',
-    },
-    {
-      name: 'お題との関連性',
-      weight: '20点',
-      description: 'お題の意図を理解し、的確に応えているか',
-    },
-    {
-      name: '表現の巧みさ',
-      weight: '10点',
-      description: '言葉選び、テンポ、簡潔さなどの表現力',
-    },
-  ],
-  tips: [
-    '王道の回答より、少しズラした視点が高得点のコツ',
-    '長い説明より、短く切れ味のある回答を',
-    'お題のキーワードを活かしつつ、予想外の展開を',
-    '回答が速いほどスピードボーナスで加点（瞬発力検定は特に大きい）',
-  ],
-};
-
-// 写真で一言の採点（画像URLと回答を送信）
-export const scorePhotoAnswer = async (imageUrl: string, answer: string): Promise<ScoreResult> => {
-  const prompt = `写真で一言の大喜利を採点してください。
-この写真に対する「一言」回答を評価します。JSONのみ出力してください。
-
-回答：${answer}
-
-採点基準（100点満点）:
-- 笑いのインパクト（50点）: 思わず笑ってしまう面白さ・破壊力（最重視）
-- 意外性・裏切り（20点）: 写真から予想できない面白い解釈か
-- 写真との関連性（20点）: 写真の状況を活かしているか
-- 表現の巧みさ（10点）: 言葉選び、簡潔さ
-
-{"score":数字0-100,"comment":"面白い点や足りない点を30字以内","hint":"この写真でウケるコツを50字以内"}`;
-
-  try {
-    console.log('Calling Gemini API for photo scoring...');
-
-    // 画像をBase64に変換するか、URLを直接使用
-    const response = await fetch(GEMINI_PROXY_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              {
-                inline_data: {
-                  mime_type: 'image/jpeg',
-                  data: await fetchImageAsBase64(imageUrl),
-                },
-              },
-              { text: prompt },
-            ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 1000,
-          thinkingConfig: THINKING_CONFIG,
-        },
-      }),
-    });
-
-    const data: GeminiResponse = await response.json();
-
-    if (!response.ok) {
-      console.error('Gemini API error response:', data);
-      throw new Error(`API error: ${response.status} - ${data.error?.message || 'Unknown error'}`);
-    }
-
-    const resultText = extractText(data);
-
-    if (!resultText) {
-      console.error('Empty score response:', data);
-      throw new Error('採点結果の生成に失敗しました');
-    }
-
-    console.log('Photo score result text:', resultText);
-
-    // JSONをパース
-    let jsonStr = resultText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-    const startIndex = jsonStr.indexOf('{');
-    const endIndex = jsonStr.lastIndexOf('}');
-    if (startIndex !== -1 && endIndex !== -1 && endIndex > startIndex) {
-      jsonStr = jsonStr.substring(startIndex, endIndex + 1);
-    }
-
-    let result: ScoreResult;
-    try {
-      result = JSON.parse(jsonStr);
-    } catch (parseError) {
-      console.log('JSON parse failed, trying manual extraction...');
-      const scoreMatch = resultText.match(/"score"\s*:\s*(\d+)/);
-      const commentMatch = resultText.match(/"comment"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-      const hintMatch = resultText.match(/"hint"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-
-      result = {
-        score: scoreMatch ? parseInt(scoreMatch[1], 10) : 5,
-        comment: commentMatch ? commentMatch[1].replace(/\\"/g, '"') : '採点完了',
-        hint: hintMatch ? hintMatch[1].replace(/\\"/g, '"') : '写真の状況を活かしてみましょう！',
-      };
-    }
-
-    result.score = Math.max(0, Math.min(100, Math.round(result.score)));
-    return result;
-  } catch (error) {
-    console.error('Gemini API error:', error);
-    throw error;
-  }
-};
+export { SCORING_CRITERIA } from '../utils/scoring';
 
 // 画像URLからBase64を取得するヘルパー関数
 const fetchImageAsBase64 = async (url: string): Promise<string> => {
@@ -1495,110 +1373,28 @@ const fetchImageAsBase64 = async (url: string): Promise<string> => {
   });
 };
 
-export const scoreAnswer = async (topic: string, answer: string): Promise<ScoreResult> => {
-  const prompt = `大喜利採点。JSONのみ出力。
-
-お題：${topic}
-回答：${answer}
-
-採点基準（100点満点）:
-- 笑いのインパクト（50点）: 思わず笑ってしまう面白さ・破壊力（最重視）
-- 意外性・裏切り（20点）: 予想外の角度からの回答か
-- お題との関連性（20点）: お題の意図を理解しているか
-- 表現の巧みさ（10点）: 言葉選び、簡潔さ
-
-JSON形式（説明文なし）:
-{"score":数字0-100,"comment":"面白い点や足りない点を30字以内","hint":"お題の狙いと高得点のコツを50字以内","type":"回答のお笑いセンスを表すタイプ名を10字以内で命名（例:天才ひらめき型/毒舌キレ型/シュール型/共感型/ど真ん中型）","axes":{"creativity":1〜5の整数,"sarcasm":1〜5の整数,"surreal":1〜5の整数,"empathy":1〜5の整数},"analysis":"回答の個性をSpotify Wrapped風に1文・20字以内で（例:予測不能度MAX）"}`;
-
-  try {
-    console.log('Calling Gemini API for scoring...');
-
-    const response = await fetch(GEMINI_PROXY_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [{ text: prompt }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 1000,
-          thinkingConfig: THINKING_CONFIG,
-        },
-      }),
-    });
-
-    const data: GeminiResponse = await response.json();
-
-    if (!response.ok) {
-      console.error('Gemini API error response:', data);
-      throw new Error(`API error: ${response.status} - ${data.error?.message || 'Unknown error'}`);
-    }
-
-    const resultText = extractText(data);
-
-    if (!resultText) {
-      console.error('Empty score response:', data);
-      throw new Error('採点結果の生成に失敗しました');
-    }
-
-    console.log('Score result text:', resultText);
-
-    // JSONをパース（```json と ``` を除去）
-    let jsonStr = resultText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-
-    // JSONオブジェクトを抽出（最後の } まで取得）
-    const startIndex = jsonStr.indexOf('{');
-    const endIndex = jsonStr.lastIndexOf('}');
-    if (startIndex !== -1 && endIndex !== -1 && endIndex > startIndex) {
-      jsonStr = jsonStr.substring(startIndex, endIndex + 1);
-    }
-
-    console.log('Parsed JSON string:', jsonStr);
-
-    let result: ScoreResult;
-    try {
-      result = JSON.parse(jsonStr);
-    } catch (parseError) {
-      // JSONパースに失敗した場合、個別にフィールドを抽出
-      console.log('JSON parse failed:', parseError);
-      console.log('Trying manual extraction...');
-
-      // より柔軟な正規表現で抽出（日本語対応）
-      const scoreMatch = resultText.match(/"score"\s*:\s*(\d+)/);
-      const commentMatch = resultText.match(/"comment"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-      const hintMatch = resultText.match(/"hint"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-
-      result = {
-        score: scoreMatch ? parseInt(scoreMatch[1], 10) : 5,
-        comment: commentMatch ? commentMatch[1].replace(/\\"/g, '"') : '採点完了',
-        hint: hintMatch ? hintMatch[1].replace(/\\"/g, '"') : '次も頑張ってください！',
-      };
-
-      console.log('Manual extraction result:', result);
-    }
-
-    // スコアを0-100の範囲に正規化
-    result.score = Math.max(0, Math.min(100, Math.round(result.score)));
-
-    // 4軸スコアが返ってきた場合は1〜5の整数に正規化
-    if (result.axes) {
-      const clamp5 = (n: number) => Math.max(1, Math.min(5, Math.round(Number(n) || 3)));
-      result.axes = {
-        creativity: clamp5(result.axes.creativity),
-        sarcasm: clamp5(result.axes.sarcasm),
-        surreal: clamp5(result.axes.surreal),
-        empathy: clamp5(result.axes.empathy),
-      };
-    }
-
-    return result;
-  } catch (error) {
-    console.error('Gemini API error:', error);
-    throw error;
+async function requestScore(input: Record<string, unknown>): Promise<ScoreResult> {
+  const response = await fetch(GEMINI_PROXY_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ task: 'judge', ...input }),
+  });
+  if (!response.ok) throw new Error('採点に失敗しました。');
+  const result: ScoreResult = await response.json();
+  if (!Number.isInteger(result.score) || !result.breakdown || result.aiAssisted !== input.aiAssisted) {
+    throw new Error('採点の結果を読み取れませんでした。');
   }
-};
+  return result;
+}
+
+export function scoreAnswer(
+  topic: string, answer: string, mode: 'text' | 'idea' | 'speed', seconds: number | null, aiAssisted: boolean,
+) {
+  return requestScore({ topic, answer, mode, seconds, aiAssisted });
+}
+
+export async function scorePhotoAnswer(
+  imageUrl: string, answer: string, seconds: number | null, aiAssisted: boolean,
+) {
+  return requestScore({ mode: 'photo', image: await fetchImageAsBase64(imageUrl), answer, seconds, aiAssisted });
+}

@@ -121,9 +121,9 @@ export async function generateResultImage(d: ShareImageData): Promise<Blob | nul
   ctx.fillText(String(d.deviation), cx, 920);
   ctx.restore();
 
-  // 全国上位ピル
+  // 上位の目安ピル
   ctx.font = `bold 34px ${FONT}`;
-  const pillText = `全国上位 ${d.topPercent}%`;
+  const pillText = `上位の目安 ${d.topPercent}%`;
   const pillW = ctx.measureText(pillText).width + 80;
   ctx.fillStyle = 'rgba(168,85,247,0.22)';
   roundRect(cx - pillW / 2, 968, pillW, 70, 35);

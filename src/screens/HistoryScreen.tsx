@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   View,
   Text,
@@ -59,82 +60,94 @@ export const HistoryScreen = ({ navigation }: any) => {
   const [stats, setStats] = useState<UserStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [rankingError, setRankingError] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  const userId = user?.id;
 
-  const fetchTopScores = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('top_scores')
-        .select('*')
-        .limit(100);
-
-      if (error) throw error;
-      setTopScores(data || []);
-    } catch (error) {
-      console.error('トップスコア取得エラー:', error);
+  const fetchData = useCallback((refresh = false) => {
+    controller.current?.abort();
+    controller.current = new AbortController();
+    const { signal } = controller.current;
+    setRefreshing(refresh);
+    setLoading(true);
+    setRankingError(false);
+    setHistoryError(false);
+    if (!refresh) {
+      setHistory([]);
+      setStats(null);
     }
-  };
 
-  const fetchPopularTopics = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('popular_topics')
-        .select('*')
-        .limit(100);
+    const readRankings = async () => {
+      try {
+        const response = await fetch('/api/rankings', { signal });
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (!Array.isArray(data.topScores) || !Array.isArray(data.popularTopics)) throw new Error();
+        if (signal.aborted) return;
+        setTopScores(data.topScores);
+        setPopularTopics(data.popularTopics);
+      } catch {
+        if (signal.aborted) return;
+        setTopScores([]);
+        setPopularTopics([]);
+        setRankingError(true);
+      }
+    };
 
-      if (error) throw error;
-      setPopularTopics(data || []);
-    } catch (error) {
-      console.error('人気お題取得エラー:', error);
-    }
-  };
-
-  const fetchHistory = async () => {
-    if (!user) return;
-
-    try {
-      const { data: historyData, error: historyError } = await supabase
-        .from('game_history')
-        .select('*')
-        .eq('user_id', user.id)
-        .order('created_at', { ascending: false })
-        .limit(50);
-
-      if (historyError) throw historyError;
-      setHistory(historyData || []);
-
-      if (historyData && historyData.length > 0) {
-        const totalGames = historyData.length;
-        const totalScore = historyData.reduce((sum, item) => sum + item.score, 0);
-        const averageScore = totalScore / totalGames;
-        const bestScore = Math.max(...historyData.map((item) => item.score));
-
-        setStats({
+    // 本人の回答・コメントは以前の採点分も含め、従来どおり直近50件を表示。
+    const readHistory = async () => {
+      if (!userId) return;
+      try {
+        const { data, error } = await supabase
+          .from('game_history')
+          .select('id,topic,answer,score,comment,hint,answer_time,created_at')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false })
+          .limit(50)
+          .abortSignal(signal);
+        if (error || !data) throw new Error();
+        if (signal.aborted) return;
+        setHistory(data);
+        const totalGames = data.length;
+        const totalScore = data.reduce((sum, row) => sum + row.score, 0);
+        setStats(totalGames ? {
           totalGames,
           totalScore,
-          averageScore: Math.round(averageScore * 10) / 10,
-          bestScore,
-        });
+          averageScore: Math.round(totalScore * 10 / totalGames) / 10,
+          bestScore: Math.max(...data.map(row => row.score)),
+        } : null);
+      } catch {
+        if (signal.aborted) return;
+        setHistory([]);
+        setStats(null);
+        setHistoryError(true);
       }
-    } catch (error) {
-      console.error('履歴取得エラー:', error);
-    }
-  };
+    };
 
-  const fetchData = async () => {
-    setLoading(true);
-    await Promise.all([fetchTopScores(), fetchPopularTopics(), fetchHistory()]);
-    setLoading(false);
-    setRefreshing(false);
-  };
+    void Promise.all([readRankings(), readHistory()]).finally(() => {
+      if (!signal.aborted) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    });
+  }, [userId]);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     fetchData();
-  }, [user]);
+    return () => controller.current?.abort();
+  }, [fetchData]));
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchData();
-  };
+  const onRefresh = () => fetchData(true);
+
+  const renderError = (label: string) => (
+    <View style={styles.emptyState}>
+      <Text style={styles.emptyTitle}>{label}を取得できませんでした</Text>
+      <TouchableOpacity accessibilityRole="button" style={styles.loginButton} onPress={onRefresh}>
+        <Text style={styles.loginButtonText}>もう一度読み込む</Text>
+      </TouchableOpacity>
+    </View>
+  );
 
   const getScoreColor = (score: number) => {
     if (score >= 80) return '#C9A971';
@@ -201,7 +214,7 @@ export const HistoryScreen = ({ navigation }: any) => {
         <Text style={styles.rankingAnswer} numberOfLines={2}>{item.answer}</Text>
         <View style={styles.rankingFooter}>
           <Text style={styles.rankingTime}>
-            {item.answer_time ? `${formatTime(item.answer_time)}` : ''}
+            {item.answer_time != null ? `${formatTime(item.answer_time)}` : ''}
           </Text>
           <TouchableOpacity
             style={styles.challengeButton}
@@ -220,7 +233,7 @@ export const HistoryScreen = ({ navigation }: any) => {
     <View style={styles.popularCard}>
       <View style={styles.popularHeader}>
         <Text style={styles.popularRank}>{index + 1}位</Text>
-        <Text style={styles.popularCount}>{item.challenge_count}人が挑戦</Text>
+        <Text style={styles.popularCount}>挑戦 {item.challenge_count}回</Text>
       </View>
       <Text style={styles.popularTopic}>{item.topic}</Text>
       <View style={styles.popularStats}>
@@ -266,7 +279,7 @@ export const HistoryScreen = ({ navigation }: any) => {
           })}
         </Text>
         <View style={styles.cardHeaderRight}>
-          {item.answer_time && (
+          {item.answer_time != null && (
             <Text style={styles.answerTime}>{formatTime(item.answer_time)}</Text>
           )}
           <View style={[styles.scoreBadge, { backgroundColor: getScoreColor(item.score) }]}>
@@ -293,19 +306,19 @@ export const HistoryScreen = ({ navigation }: any) => {
     </View>
   );
 
-  const renderRankingTab = () => (
+  const renderRankingTab = () => rankingError ? renderError('ランキング') : (
     <FlatList
       data={topScores}
       renderItem={renderTopScoreItem}
       keyExtractor={(item) => item.id}
       ListHeaderComponent={
         <View style={styles.tabHeader}>
-          <Text style={styles.tabTitle}>🏅 今週の師範 TOP100</Text>
+          <Text style={styles.tabTitle}>🏅 高得点 TOP100</Text>
           <Text style={styles.tabSubtitle}>同点の場合は回答時間が短い順</Text>
         </View>
       }
       ListEmptyComponent={
-        loading ? null : (
+        loading ? <Text style={styles.emptyText}>読み込み中…</Text> : (
           <View style={styles.emptyState}>
             <Text style={styles.emptyTitle}>まだランキングがありません</Text>
             <Text style={styles.emptyText}>最初の挑戦者になろう！</Text>
@@ -319,7 +332,7 @@ export const HistoryScreen = ({ navigation }: any) => {
     />
   );
 
-  const renderPopularTab = () => (
+  const renderPopularTab = () => rankingError ? renderError('人気のお題') : (
     <FlatList
       data={popularTopics}
       renderItem={renderPopularTopicItem}
@@ -327,11 +340,11 @@ export const HistoryScreen = ({ navigation }: any) => {
       ListHeaderComponent={
         <View style={styles.tabHeader}>
           <Text style={styles.tabTitle}>人気のお題 TOP100</Text>
-          <Text style={styles.tabSubtitle}>挑戦者数が多い順</Text>
+          <Text style={styles.tabSubtitle}>挑戦回数が多い順</Text>
         </View>
       }
       ListEmptyComponent={
-        loading ? null : (
+        loading ? <Text style={styles.emptyText}>読み込み中…</Text> : (
           <View style={styles.emptyState}>
             <Text style={styles.emptyTitle}>まだお題がありません</Text>
             <Text style={styles.emptyText}>最初に挑戦しよう！</Text>
@@ -346,6 +359,7 @@ export const HistoryScreen = ({ navigation }: any) => {
   );
 
   const renderHistoryTab = () => {
+    if (historyError) return renderError('履歴');
     if (!user) {
       return (
         <View style={styles.loginPrompt}>
@@ -393,7 +407,7 @@ export const HistoryScreen = ({ navigation }: any) => {
           ) : null
         }
         ListEmptyComponent={
-          loading ? null : (
+          loading ? <Text style={styles.emptyText}>読み込み中…</Text> : (
             <View style={styles.emptyState}>
               <Image
                 source={require('../../assets/logo.png')}
@@ -459,6 +473,11 @@ export const HistoryScreen = ({ navigation }: any) => {
         </TouchableOpacity>
       </View>
 
+      {activeTab !== 'history' && (
+        <Text style={styles.rankingNote}>
+          「あるある採点」での回答を集計しています。以前の回答は個人の履歴に残ります。
+        </Text>
+      )}
       {activeTab === 'ranking' && renderRankingTab()}
       {activeTab === 'popular' && renderPopularTab()}
       {activeTab === 'history' && renderHistoryTab()}
@@ -519,6 +538,13 @@ const styles = StyleSheet.create({
   listContent: {
     padding: spacing.lg,
     paddingBottom: spacing.xxl,
+  },
+  rankingNote: {
+    ...typography.bodySmall,
+    color: colors.textSecondary,
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.md,
+    lineHeight: 20,
   },
   tabHeader: {
     marginBottom: spacing.lg,

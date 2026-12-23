@@ -1,6 +1,7 @@
 // Vercel サーバーレス関数：Gemini 採点のプロキシ
 // APIキーはサーバー専用の環境変数 GEMINI_API_KEY に置き、クライアントには露出しない。
-// クライアント（/src/services/geminiService.ts）は /api/gemini に {contents, generationConfig} をPOSTする。
+// 回答はサーバーで採点する。お題の生成・評価は従来のプロキシを使う。
+const { judgeRequest, readJudgment } = require('../lib/answerScore');
 const MODEL = 'gemini-3.5-flash';
 
 module.exports = async (req, res) => {
@@ -43,7 +44,12 @@ module.exports = async (req, res) => {
   body = body || {};
 
   const contents = body.contents;
-  if (!contents) {
+  const judging = body.task === 'judge';
+  const request = judging ? judgeRequest(body) : null;
+  if (judging && !request) {
+    return res.status(400).json({ error: { message: 'Invalid answer' } });
+  }
+  if (!judging && !contents) {
     res.status(400).json({ error: { message: 'contents is required' } });
     return;
   }
@@ -62,10 +68,16 @@ module.exports = async (req, res) => {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents, generationConfig }),
+        body: JSON.stringify(request || { contents, generationConfig }),
       }
     );
     const data = await upstream.json();
+    if (judging) {
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({ error: { message: 'Scoring unavailable' } });
+      }
+      return res.status(200).json(readJudgment(data, body));
+    }
     res.status(upstream.status).json(data);
   } catch (e) {
     res.status(502).json({ error: { message: 'Upstream request failed' } });
