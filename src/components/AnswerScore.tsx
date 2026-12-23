@@ -14,7 +14,7 @@ const practiceHelp = '自己申告制です。練習の得点は半分になり�
 export const AnswerOrigin = ({ aiAssisted = false, onChange }: AnswerOriginProps) => (
   <Pressable
     accessibilityRole="checkbox"
-    accessibilityState={{ checked: aiAssisted }}
+    aria-checked={aiAssisted}
     accessibilityLabel={`${practiceLabel}。${practiceHelp}`}
     onPress={() => onChange(!aiAssisted)}
     style={({ pressed }) => [

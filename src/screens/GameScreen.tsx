@@ -1197,7 +1197,7 @@ https://www.ogirihub.com/`;
           {loading ? (
             <ActivityIndicator color={colors.textInverse} />
           ) : (
-            <Text style={styles.primaryButtonText}>採点する</Text>
+            <Text style={styles.primaryButtonText}>{aiAssisted ? '練習として採点する' : '採点する'}</Text>
           )}
         </TouchableOpacity>
 
@@ -1292,7 +1292,7 @@ https://www.ogirihub.com/`;
             <Text style={styles.diagLabel}>お笑い偏差値</Text>
             <Text style={styles.diagDeviation}>{dev}</Text>
             <View style={styles.diagTopPill}>
-              <Text style={styles.diagTopPillText}>上位の目安  {top}%</Text>
+              <Text style={styles.diagTopPillText}>上位の目安 {top}%</Text>
             </View>
 
             <Text style={styles.diagTypeLabel}>あなたは</Text>
@@ -1395,7 +1395,7 @@ https://www.ogirihub.com/`;
           <Text style={styles.diagLabel}>総合お笑い偏差値</Text>
           <Text style={styles.diagDeviation}>{dg.deviation}</Text>
           <View style={styles.diagTopPill}>
-            <Text style={styles.diagTopPillText}>上位の目安  {dg.topPercent}%</Text>
+            <Text style={styles.diagTopPillText}>上位の目安 {dg.topPercent}%</Text>
           </View>
 
           <Text style={styles.diagTypeLabel}>あなたのお笑いタイプは</Text>

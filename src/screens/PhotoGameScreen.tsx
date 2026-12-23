@@ -62,7 +62,11 @@ export const PhotoGameScreen = ({ navigation }: any) => {
   // 結果をSupabaseに保存
   const saveResult = async (photo: UnsplashPhoto, userAnswer: string, scoreResult: ScoreResult, time: number | null) => {
     if (scoreResult.aiAssisted) return;
-    if (!user || !nicknameId) return;
+    if (!user) return;
+    if (!nicknameId) {
+      scoreResult.saveFailed = true;
+      return;
+    }
 
     try {
       const { error: saveError } = await supabase.from('game_history').insert({
@@ -274,7 +278,7 @@ https://www.ogirihub.com/`;
           {loading ? (
             <ActivityIndicator color={colors.textInverse} />
           ) : (
-            <Text style={styles.primaryButtonText}>採点する</Text>
+            <Text style={styles.primaryButtonText}>{aiAssisted ? '練習として採点する' : '採点する'}</Text>
           )}
         </TouchableOpacity>
 
@@ -320,6 +324,7 @@ https://www.ogirihub.com/`;
 
       {result && (
         <>
+          {result.aiAssisted && <Text style={styles.phaseLabel}>練習結果</Text>}
           <View style={styles.scoreContainer}>
             <Text style={styles.scoreEmoji}>{getScoreEmoji(result.score)}</Text>
             <Text style={[styles.scoreNumber, { color: getScoreColor(result.score) }]}>
@@ -356,9 +361,11 @@ https://www.ogirihub.com/`;
         </TouchableOpacity>
       </View>
 
-      <TouchableOpacity style={styles.shareButton} onPress={handleShareToX}>
-        <Text style={styles.shareButtonText}>𝕏 でシェア</Text>
-      </TouchableOpacity>
+      {result && !result.aiAssisted && (
+        <TouchableOpacity style={styles.shareButton} onPress={handleShareToX}>
+          <Text style={styles.shareButtonText}>𝕏 でシェア</Text>
+        </TouchableOpacity>
+      )}
 
       <TouchableOpacity style={styles.homeButton} onPress={handleGoHome}>
         <Text style={styles.homeButtonText}>最初に戻る</Text>
